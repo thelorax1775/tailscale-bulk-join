@@ -63,7 +63,7 @@ Everything is driven by environment variables — there are no positional argume
 | `TS_EXTRA_ARGS` | | _(empty)_ | Extra flags appended to every `tailscale up` call, e.g. `--ssh --accept-routes --advertise-tags=tag:prox`. |
 | `TS_HOSTNAME_PREFIX` | | `ct-` / `vm-` | Override the hostname prefix used at enrollment. By default containers enroll as `ct-<id>` and VMs as `vm-<id>`; set this to force a single prefix for both. |
 | `TS_LOGIN_SERVER` | | _(Tailscale)_ | Point at a custom control server (e.g. [Headscale](https://github.com/juanfont/headscale)). Passed as `--login-server=<url>`. |
-| `PVE_NODE` | | `$(hostname -s)` | Node name to scan. Override if the short hostname doesn't match your PVE node name. If the node cannot be listed the script stops with an error. |
+| `PVE_NODE` | | `$(hostname -s)` | Node name to scan. Override if the short hostname doesn't match your PVE node name. If the node cannot be listed — `pvesh` fails, or it exits 0 with output that is not a guest list — the script stops with an error before touching any guest. |
 
 ### Examples
 
@@ -94,13 +94,13 @@ Show the built-in help:
 ## What it does, step by step
 
 1. **Preflight** — verifies it's running as root on a Proxmox node, that `TS_AUTHKEY` is set, ensures `jq` is present, and checks that `/dev/net/tun` exists on the host (loading and persisting the `tun` kernel module only when it is missing; on Proxmox VE the kernel normally has `tun` built in).
-2. **Scan LXC containers** (`pvesh get /nodes/<node>/lxc`). For each *running* container:
+2. **Scan LXC containers** (`pvesh get /nodes/<node>/lxc`). The list must be a JSON array of guests; if `pvesh` exits non-zero *or* prints something else (an HTML error page, an empty body, an error object), the script stops there with `[X] Could not read the container list (unexpected pvesh output) …` and exit 1 rather than reporting a clean run. For each *running* container:
    - Skip if Tailscale is already up and has a `100.x` address.
    - Ensure `/dev/net/tun` is exposed to the container (edit config + reboot once if it wasn't).
    - Install Tailscale if missing.
    - `tailscale up` with your auth key, enrolling as `ct-<id>`.
    - On failure: reboot the container and retry once, dumping the last 15 `tailscaled` journal lines if it still fails — **unless** the failure is an auth-key rejection, in which case it fails fast (no reboot) and stops attempting further enrolls.
-3. **Scan VMs** (`pvesh get /nodes/<node>/qemu`). For each *running* VM with a **responding guest agent**:
+3. **Scan VMs** (`pvesh get /nodes/<node>/qemu`). Same list check: an unusable answer stops the run with `[X] Could not read the VM list (unexpected pvesh output) …`. For each *running* VM with a **responding guest agent**:
    - Same install → join → retry flow, executed inside the guest via the QEMU guest agent, enrolling as `vm-<id>`.
 4. **Summary** — prints `Success / Skipped / Failed` counts and the log path.
 
