@@ -136,3 +136,63 @@ setup() {
     assert_status 1
     assert_output_has "[X] Could not list VMs on node 'testnode'"
 }
+
+@test "pvesh returns an HTML error page for the LXC list: exits 1 with a clear error" {
+    add_lxc 101 web
+    printf '<html>502</html>\n' > "$FAKE_ROOT/lxc.json"
+    run_script
+    assert_status 1
+    assert_output_has "[X] Could not read the container list (unexpected pvesh output) on node 'testnode'"
+    refute_output_has "DONE"
+    assert_calls 0 "tailscale up"
+}
+
+@test "pvesh returns empty output for the LXC list: exits 1 with a clear error" {
+    add_lxc 101 web
+    : > "$FAKE_ROOT/lxc.json"
+    run_script
+    assert_status 1
+    assert_output_has "[X] Could not read the container list (unexpected pvesh output) on node 'testnode'"
+    refute_output_has "DONE"
+    assert_calls 0 "tailscale up"
+}
+
+@test "pvesh returns a JSON object for the LXC list: exits 1 with a clear error" {
+    add_lxc 101 web
+    printf '{"errors":"x"}\n' > "$FAKE_ROOT/lxc.json"
+    run_script
+    assert_status 1
+    assert_output_has "[X] Could not read the container list (unexpected pvesh output) on node 'testnode'"
+    refute_output_has "DONE"
+    assert_calls 0 "tailscale up"
+}
+
+@test "pvesh returns HTML error page for the VM list: exits 1 with a clear error" {
+    add_vm 201 vm-web
+    printf '<html>502</html>\n' > "$FAKE_ROOT/qemu.json"
+    run_script
+    assert_status 1
+    assert_output_has "[X] Could not read the VM list (unexpected pvesh output) on node 'testnode'"
+    refute_output_has "DONE"
+    assert_calls 0 "tailscale up"
+}
+
+@test "pvesh returns empty output for the VM list: exits 1 with a clear error" {
+    add_vm 201 vm-web
+    : > "$FAKE_ROOT/qemu.json"
+    run_script
+    assert_status 1
+    assert_output_has "[X] Could not read the VM list (unexpected pvesh output) on node 'testnode'"
+    refute_output_has "DONE"
+    assert_calls 0 "tailscale up"
+}
+
+@test "pvesh returns JSON object for the VM list: exits 1 with a clear error" {
+    add_vm 201 vm-web
+    printf '{"errors":"x"}\n' > "$FAKE_ROOT/qemu.json"
+    run_script
+    assert_status 1
+    assert_output_has "[X] Could not read the VM list (unexpected pvesh output) on node 'testnode'"
+    refute_output_has "DONE"
+    assert_calls 0 "tailscale up"
+}
