@@ -196,3 +196,48 @@ setup() {
     refute_output_has "DONE"
     assert_calls 0 "tailscale up"
 }
+@test "--help documents --version" {
+    run_script --help
+    assert_status 0
+    assert_output_has "--version"
+}
+
+@test "--version prints the name and the VERSION file contents" {
+    run_script --version
+    assert_status 0
+    [[ "$output" == "tailscale-bulk-join $(tr -d '[:space:]' < "$REPO_ROOT/VERSION")" ]] || _fail "unexpected version line"
+    [[ ! -e "$TS_BULK_LOG" ]] || _fail "--version must not create a log file"
+    [[ ! -s "$FAKE_ROOT/calls.log" ]] || _fail "--version must not call anything"
+}
+
+@test "-V is the same as --version" {
+    run_script --version
+    local long="$output"
+    run_script -V
+    assert_status 0
+    [[ "$output" == "$long" ]]
+}
+
+@test "--version works as non-root, without a key or pvesh" {
+    unset TS_BULK_TEST_ONLY_SKIP_ROOT_CHECK TS_AUTHKEY
+    export PATH="$ORIG_PATH"
+    run_script --version
+    assert_status 0
+    assert_output_has "tailscale-bulk-join "
+}
+
+@test "--version follows a symlink to find VERSION" {
+    mkdir -p "$BATS_TEST_TMPDIR/link"
+    ln -s "$SCRIPT" "$BATS_TEST_TMPDIR/link/deploy"
+    run bash "$BATS_TEST_TMPDIR/link/deploy" --version
+    assert_status 0
+    [[ "$output" == "tailscale-bulk-join $(tr -d '[:space:]' < "$REPO_ROOT/VERSION")" ]]
+}
+
+@test "--version prints unknown when VERSION is absent" {
+    mkdir -p "$BATS_TEST_TMPDIR/novers"
+    cp "$SCRIPT" "$BATS_TEST_TMPDIR/novers/deploy.sh"
+    run bash "$BATS_TEST_TMPDIR/novers/deploy.sh" --version
+    assert_status 0
+    [[ "$output" == "tailscale-bulk-join unknown" ]]
+}

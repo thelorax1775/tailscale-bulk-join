@@ -20,6 +20,12 @@
 #   export TS_AUTHKEY='tskey-auth-xxxxxxxxxxxx'
 #   ./tailscale-bulk-deploy.sh
 #
+# OPTIONS:
+#   -h, --help           Show this help and exit.
+#   -V, --version        Print "tailscale-bulk-join <version>" and exit. The
+#                        version is read from the VERSION file next to this
+#                        script ("unknown" if it is missing).
+#
 # OPTIONAL ENVIRONMENT VARIABLES:
 #   TS_EXTRA_ARGS        Extra flags appended to every `tailscale up` call,
 #                        e.g. "--ssh --accept-routes --advertise-tags=tag:prox".
@@ -41,8 +47,23 @@ usage() {
     exit "${1:-0}"
 }
 
+# Print the version from the VERSION file next to this script (symlinks
+# resolved). Prints "unknown" if the file is missing or empty.
+print_version() {
+    local self dir ver=""
+    self="$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
+    dir="$(dirname -- "$self")"
+    if [[ -r "$dir/VERSION" ]]; then
+        IFS= read -r ver < "$dir/VERSION" || true
+        ver="${ver//[[:space:]]/}"
+    fi
+    echo "tailscale-bulk-join ${ver:-unknown}"
+    exit 0
+}
+
 case "${1:-}" in
     -h|--help) usage 0 ;;
+    -V|--version) print_version ;;
 esac
 
 # ---------------------------------------------------------------------------
