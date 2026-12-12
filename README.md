@@ -49,6 +49,8 @@ export TS_AUTHKEY='tskey-auth-xxxxxxxxxxxxxxxxxxxxxxxx'
 
 That's it. The script prints progress to your terminal and writes a full log to `/root/`.
 
+`./tailscale-bulk-deploy.sh --version` (or `-V`) prints the version, read from the `VERSION` file next to the script (`unknown` if it is missing). It needs no root.
+
 > **Tip:** use a [**reusable, pre-authorized** auth key](https://tailscale.com/kb/1085/auth-keys) so you don't have to approve every guest in the admin console. Consider tagging (see `TS_EXTRA_ARGS` below) so all the machines land in an easy-to-manage group.
 
 ---
