@@ -27,11 +27,5 @@ jobs:
           shellcheck --version
           bats --version
 
-      - name: Syntax check
-        run: bash -n tailscale-bulk-deploy.sh
-
-      - name: ShellCheck
-        run: shellcheck tailscale-bulk-deploy.sh tests/*.bash tests/*.bats tests/stubs/host/* tests/stubs/guest/*
-
-      - name: Tests
-        run: bats tests
+      - name: Check
+        run: ./check.sh
