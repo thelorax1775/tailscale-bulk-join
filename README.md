@@ -168,6 +168,32 @@ Related: [tailscale-mullvad-bulk-deploy](https://github.com/thelorax1775/tailsca
 
 ---
 
+## Updating
+
+The tool is a single checkout of this repo. There is no service, no data directory and nothing to back up. The only state it creates is a per-container `<id>.conf.bak-tailscale-bulk` copy of a container config, written next to the original in `/etc/pve/lxc/` before the script edits it.
+
+```bash
+cd /root/TailAdjuster
+git rev-parse --short HEAD          # note the current commit (your rollback point)
+git pull --ff-only                  # update; refuses if the checkout has diverged
+./tailscale-bulk-deploy.sh --version   # prints "tailscale-bulk-join <version>"
+git rev-parse --short HEAD          # the commit you are now on
+```
+
+Roll back by checking out the commit you noted:
+
+```bash
+git checkout <previous-sha>
+```
+
+To return to the latest afterwards, run `git checkout main && git pull --ff-only`.
+
+Update method in the homelab update registry: **manual**. Nothing updates it automatically; pull by hand when you want a newer version. (`--version` comes from the `VERSION` file added in PR #15; `./check.sh` comes from PR #14.)
+
+## Where it is deployed
+
+One checkout on the Proxmox node, at `/root/TailAdjuster` (the directory keeps the old repo name). It is a run-by-hand tool, not a service: nothing runs it on a schedule, so it only does something when you run it as root on the node.
+
 ## License
 
 Licensed under the [Apache License 2.0](LICENSE).
