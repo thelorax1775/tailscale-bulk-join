@@ -157,9 +157,10 @@ What that does **not** prove: the tests never touch a real Proxmox node, guest o
 To run the checks yourself (needs `bats`, `shellcheck` and `jq`; no root, no Proxmox):
 
 ```bash
-shellcheck tailscale-bulk-deploy.sh tests/*.bash tests/*.bats tests/stubs/host/* tests/stubs/guest/*
-bats tests
+./check.sh
 ```
+
+It runs `bash -n`, `shellcheck tailscale-bulk-deploy.sh check.sh tests/*.bash tests/*.bats tests/stubs/host/* tests/stubs/guest/*` and `bats tests`, and exits non-zero on any failure or if a tool is missing.
 
 The suite points the script at its temp dir with `TS_BULK_LOG` (log file path), `TS_BULK_LXC_CONF_DIR` (container config directory), `TS_BULK_TUN_DEV` (host TUN device to check), and `TS_BULK_TUN_MODULES_CONF` (where to persist the tun module), and skips the root check with `TS_BULK_TEST_ONLY_SKIP_ROOT_CHECK=1`. These exist for the tests; leave them unset on a real node, where the defaults (`/root/tailscale-bulk-<timestamp>.log`, `/etc/pve/lxc`, `/dev/net/tun`, `/etc/modules-load.d/tun.conf`, root required) apply.
 
