@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
 # --help and the checks the script makes before it touches any guest.
+# shellcheck disable=SC2030,SC2031  # bats runs each @test in a subshell; PATH changes are intended to be local
 
 load test_helper
 
