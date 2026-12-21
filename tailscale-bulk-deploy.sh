@@ -1,42 +1,7 @@
 #!/usr/bin/env bash
-#
-# Proxmox Bulk Tailscale Deployment
-# Scans all LXC containers and VMs, installs Tailscale where missing,
-# and joins them to the tailnet if they aren't already connected.
-#
-# REQUIREMENTS:
-#   - Run as root on a Proxmox VE node.
-#   - jq must be installed on the host (used to parse pvesh/qm JSON output).
-#     The script will attempt to install it automatically on Debian-based hosts.
-#   - TS_AUTHKEY env var must be set to a valid Tailscale auth key.
-#   - For VMs: qemu-guest-agent must already be installed and running
-#     *inside* the VM. There is no way to run commands inside a VM's OS
-#     from the Proxmox host otherwise — this script can't bootstrap the
-#     agent remotely. VMs without a responding agent are skipped with a
-#     message telling you to install it manually (console/SSH) once;
-#     after that this script will pick them up on future runs.
-#
-# USAGE:
-#   export TS_AUTHKEY='tskey-auth-xxxxxxxxxxxx'
-#   ./tailscale-bulk-deploy.sh
-#
-# OPTIONAL ENVIRONMENT VARIABLES:
-#   TS_EXTRA_ARGS        Extra flags appended to every `tailscale up` call,
-#                        e.g. "--ssh --accept-routes --advertise-tags=tag:prox".
-#   TS_HOSTNAME_PREFIX   Override the hostname prefix used when enrolling.
-#                        Defaults to "ct-" for containers and "vm-" for VMs;
-#                        set this to use a single custom prefix for both.
-#   TS_LOGIN_SERVER      Point at a custom control server (Headscale, etc).
-#                        Appended as `--login-server=<url>`.
-#
 set -Eeuo pipefail
 
-# ---------------------------------------------------------------------------
-# Usage
-# ---------------------------------------------------------------------------
 usage() {
-    # Print the leading comment block (everything between the shebang and the
-    # first blank/`set` line), stripping the leading "# ".
     awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"
     exit "${1:-0}"
 }
@@ -45,16 +10,6 @@ case "${1:-}" in
     -h|--help) usage 0 ;;
 esac
 
-# ---------------------------------------------------------------------------
-# Config
-# ---------------------------------------------------------------------------
-# The paths below can be overridden from the environment. The defaults
-# are what every real run uses; the overrides exist so the test suite
-# (tests/*.bats) can run the script against a temp dir instead of the host.
-#   TS_BULK_LOG                 Log file path.
-#   TS_BULK_LXC_CONF_DIR        Directory holding the <vmid>.conf container configs.
-#   TS_BULK_TUN_DEV             Host TUN device to check (default /dev/net/tun).
-#   TS_BULK_TUN_MODULES_CONF    Where to persist the tun module (default /etc/modules-load.d/tun.conf).
 LOG="${TS_BULK_LOG:-/root/tailscale-bulk-$(date +%F_%H-%M-%S).log}"
 LXC_CONF_DIR="${TS_BULK_LXC_CONF_DIR:-/etc/pve/lxc}"
 TUN_DEV="${TS_BULK_TUN_DEV:-/dev/net/tun}"
@@ -64,7 +19,6 @@ NODE="${PVE_NODE:-$(hostname -s)}"
 EXTRA_ARGS="${TS_EXTRA_ARGS:-}"
 HOSTNAME_PREFIX="${TS_HOSTNAME_PREFIX:-}"
 
-# Assemble any always-on extra flags (login server, user-supplied extras).
 if [[ -n "${TS_LOGIN_SERVER:-}" ]]; then
     EXTRA_ARGS="--login-server=${TS_LOGIN_SERVER} ${EXTRA_ARGS}"
 fi
@@ -73,10 +27,6 @@ SUCCESS=0
 FAILED=0
 SKIPPED=0
 
-# Set to 1 the moment the control server rejects our auth key. Once that
-# happens no other guest can possibly enroll with the same key, so the rest
-# of the run stops attempting fresh joins instead of needlessly rebooting
-# every remaining guest to retry against a key we already know is dead.
 AUTH_KEY_BAD=0
 
 exec > >(tee -a "$LOG") 2>&1
@@ -91,12 +41,6 @@ echo "Log:  $LOG"
 echo "Node: $NODE"
 echo
 
-# ---------------------------------------------------------------------------
-# Preflight checks
-# ---------------------------------------------------------------------------
-# TEST-ONLY: TS_BULK_TEST_ONLY_SKIP_ROOT_CHECK=1 lets the test suite run this
-# script unprivileged against stubbed pct/qm/pvesh. Never set it on a real
-# node: without root nothing below can work.
 if [[ "${TS_BULK_TEST_ONLY_SKIP_ROOT_CHECK:-0}" != "1" && "${EUID:-$(id -u)}" -ne 0 ]]; then
     echo "[X] This script must be run as root on a Proxmox VE node."
     exit 1
@@ -123,12 +67,6 @@ if ! command -v jq >/dev/null 2>&1; then
     exit 1
 fi
 
-# The most common cause of "tailscaled running but socket missing" is that
-# the tun kernel module was never loaded on the Proxmox HOST, so there's
-# nothing valid for any container's bind mount to point at, no matter how
-# many times the container itself is restarted. On Proxmox VE the kernel
-# normally has tun built in, so /dev/net/tun already exists. We only load
-# and persist the module when the device is missing.
 if [[ ! -c "$TUN_DEV" ]]; then
     echo "[!] $TUN_DEV is missing on the host — loading the tun module"
     if ! modprobe tun; then
@@ -140,29 +78,16 @@ if [[ ! -c "$TUN_DEV" ]]; then
     fi
 fi
 
-# Safe counter increment. `((x++))` returns a *false* exit status when x is
-# currently 0 (post-increment evaluates to the old value), which trips
-# `set -e` the first time any counter goes from 0 to 1. This avoids that.
 inc() {
     local -n _v="$1"
     _v=$(( _v + 1 ))
 }
 
-# Detects whether a failed `tailscale up` failed specifically because the
-# control server rejected the auth key (invalid, expired, or a single-use
-# key that a previous guest already consumed). These are NOT fixable by
-# rebooting and retrying — every subsequent guest will hit the same wall —
-# so callers use this to fail fast and short-circuit the rest of the run.
 is_authkey_error() {
     printf '%s' "$1" | grep -qiE \
         'invalid key|key (has )?expired|expired key|already been used|requested tags.*(invalid|not permitted)'
 }
 
-# Filter: copies stdin to stdout with every auth key hidden. Guest output is
-# only ever printed through this, because `tailscale up` can echo its whole
-# command line (including --auth-key=tskey-...) in an error, and everything we
-# print is also written to the run log. Hides the literal key we were given
-# and anything shaped like a Tailscale key.
 redact() {
     local text
     text=$(cat)
@@ -172,10 +97,6 @@ redact() {
     [[ -n "$text" ]] || return 0
     printf '%s\n' "$text" | sed -E 's/tskey-[A-Za-z0-9_-]+/[redacted-key]/g'
 }
-
-# ---------------------------------------------------------------------------
-# LXC helpers
-# ---------------------------------------------------------------------------
 
 is_lxc_tailscale_active() {
     pct exec "$1" -- sh -c '
@@ -190,7 +111,6 @@ lxc_is_privileged() {
     ! lxc_live_config "$conf" | grep -q '^unprivileged:\s*1'
 }
 
-# Polls until a container responds to pct exec, up to timeout seconds.
 wait_for_lxc_ready() {
     local ct="$1" timeout="${2:-30}" elapsed=0
     while (( elapsed < timeout )); do
@@ -203,8 +123,6 @@ wait_for_lxc_ready() {
     return 1
 }
 
-# Prints the live part of a container config: the lines before the first
-# "[name]" snapshot header.
 lxc_live_config() {
     awk '/^\[/ { exit } { print }' "$1" 2>/dev/null
 }
@@ -213,18 +131,8 @@ enable_tun_lxc() {
     local ct="$1"
     local conf="$LXC_CONF_DIR/${ct}.conf"
 
-    # Only the live part of the config counts: from the first "[name]" header
-    # on, everything belongs to a snapshot and is neither read nor changed.
-    # "Already configured" is either the legacy cgroup2 allow line or a Proxmox
-    # device passthrough line "devN: [path=]/dev/net/tun[,options...]" (Proxmox
-    # 8.1+, Datacenter -> Container -> Options -> Device Passthrough): both
-    # give the container /dev/net/tun without the bind mount being added here.
-    # Returns:
-    #   0 = TUN lines added (config changed)
-    #   1 = already configured (TUN lines already present in live config)
-    #   3 = could not edit config (mktemp or write failure)
     if lxc_live_config "$conf" | grep -qE '^lxc\.cgroup2\.devices\.allow: c 10:200 rwm$|^dev[0-9]+:[[:space:]]*(path=)?/dev/net/tun([,[:space:]]|$)'; then
-        return 1   # already configured, nothing changed
+        return 1
     fi
 
     echo "[*] Enabling /dev/net/tun for CT $ct"
@@ -235,14 +143,11 @@ enable_tun_lxc() {
         echo "    lxc.idmap entry. Proceeding, but verify manually afterward."
     fi
 
-    # One backup, taken before the first edit and never overwritten.
     if [[ ! -e "$conf.bak-tailscale-bulk" ]]; then
         cp -p "$conf" "$conf.bak-tailscale-bulk" ||
             echo "[!] Could not back up $conf to $conf.bak-tailscale-bulk"
     fi
 
-    # The new lines go in front of the first snapshot header, or at the end
-    # when the config has no snapshots.
     local tmp rc
     tmp=$(mktemp) || { echo "[X] Could not edit $conf"; return 3; }
     awk '
@@ -300,20 +205,11 @@ join_tailnet_lxc() {
         return 0
     fi
 
-    # tailscale can be installed but tailscaled not actually running
-    # (seen on CTs where it was installed in an earlier pass and the
-    # service never came up). Make sure it's running before trying to join.
     pct exec "$ct" -- sh -c 'systemctl enable --now tailscaled >/dev/null 2>&1' || true
 
     echo "[*] Joining tailnet (fresh enroll) as '$hostname'"
 
-    # Capture combined output (still echoed below) so we can tell an auth-key
-    # rejection apart from the racey tailscaled-startup failure. Return code 2
-    # signals "auth key rejected — retrying/rebooting is pointless".
     local out
-    # The key goes in on stdin, never in the pct/bash command line (which any
-    # user on the host can read with ps). It is only an argument of the
-    # `tailscale up` process inside the guest.
     if out=$(printf '%s\n' "$AUTH_KEY" | pct exec "$ct" -- sh -c "
         IFS= read -r key
         tailscale up --reset --authkey \"\$key\" --hostname '$hostname' $EXTRA_ARGS
@@ -350,8 +246,6 @@ process_lxc() {
         return
     fi
 
-    # If a previous guest already proved the auth key is dead, don't bother
-    # installing/rebooting this one just to hit the same rejection.
     if [[ "$AUTH_KEY_BAD" -eq 1 ]]; then
         echo "[X] Skipping enroll — auth key was already rejected earlier this run."
         echo "    Supply a valid, reusable TS_AUTHKEY and re-run."
@@ -369,7 +263,6 @@ process_lxc() {
         inc FAILED
         return
     fi
-    # trc == 1 means already configured; carry on as today.
 
     if ! install_tailscale_lxc "$ct"; then
         echo "[X] Install failed"
@@ -379,10 +272,6 @@ process_lxc() {
 
     if [[ $modified -eq 1 ]]; then
         echo "[*] Restarting CT $ct for TUN changes"
-        # NOTE: `pct restart` does not exist — pct's subcommands are
-        # reboot/stop/start/shutdown, not restart. Using the wrong one
-        # here previously crashed the whole script under set -e and
-        # silently skipped every container after the failure point.
         if ! pct reboot "$ct"; then
             echo "[X] Restart failed for CT $ct"
             inc FAILED
@@ -400,9 +289,6 @@ process_lxc() {
         return
     fi
 
-    # Return 2 means the control server rejected the auth key. A reboot can
-    # never fix that, and every remaining guest would fail identically, so
-    # flag the key as dead and bail out of this guest without rebooting it.
     if [[ $jrc -eq 2 ]]; then
         AUTH_KEY_BAD=1
         echo "[X] Auth key rejected — the key is invalid, expired, or single-use"
@@ -414,10 +300,6 @@ process_lxc() {
         return
     fi
 
-    # First join attempt failed. This is the same symptom seen with
-    # sonarr/radarr: tailscaled reports "not running", or shows a live pid
-    # with no control socket. A full container reboot reliably clears it,
-    # so retry once automatically before giving up.
     echo "[*] Join failed — rebooting CT $ct and retrying once"
     if ! pct reboot "$ct"; then
         echo "[X] Reboot failed for CT $ct"
@@ -430,7 +312,7 @@ process_lxc() {
         inc FAILED
         return
     fi
-    sleep 5   # give tailscaled a moment to fully start after boot
+    sleep 5
 
     jrc=0
     join_tailnet_lxc "$ct" || jrc=$?
@@ -445,16 +327,10 @@ process_lxc() {
     echo
 }
 
-# ---------------------------------------------------------------------------
-# VM helpers (require qemu-guest-agent already installed in the guest)
-# ---------------------------------------------------------------------------
-
 vm_agent_ready() {
     qm guest cmd "$1" ping >/dev/null 2>&1
 }
 
-# Polls until the guest agent responds again, up to timeout seconds.
-# VMs take longer to boot than LXCs, so this defaults to a longer window.
 wait_for_vm_agent() {
     local vmid="$1" timeout="${2:-90}" elapsed=0
     while (( elapsed < timeout )); do
@@ -467,9 +343,6 @@ wait_for_vm_agent() {
     return 1
 }
 
-# Runs a sh command inside the VM guest via the QEMU agent.
-# Returns success/failure based on the guest's exit code. If print_output
-# is "print", also echoes the guest's stdout (used for diagnostics).
 vm_guest_exec() {
     local vmid="$1" cmd="$2" print_output="${3:-}" pass_stdin="${4:-}"
     local json exitcode outdata
@@ -523,20 +396,11 @@ join_tailnet_vm() {
         return 0
     fi
 
-    # Make sure tailscaled is actually running before trying to join —
-    # same failure mode as LXCs where the service never came up after install.
     vm_guest_exec "$vmid" 'systemctl enable --now tailscaled >/dev/null 2>&1' || true
 
     echo "[*] Joining tailnet (fresh enroll) as '$hostname'"
 
-    # Capture the guest's stdout so we can distinguish an auth-key rejection
-    # (return 2, not fixable by a reboot) from the racey startup failure.
-    # `2>&1` folds tailscaled's error into the guest's stdout (out-data),
-    # which is the only stream vm_guest_exec surfaces — without it an auth-key
-    # rejection message would be invisible to is_authkey_error below.
     local out
-    # The key is passed on stdin (qm guest exec --pass-stdin), not in the qm
-    # command line.
     if out=$(printf '%s\n' "$AUTH_KEY" | vm_guest_exec "$vmid" \
         "IFS= read -r key; tailscale up --reset --authkey \"\$key\" --hostname '$hostname' $EXTRA_ARGS 2>&1" print stdin); then
         [[ -n "$out" ]] && printf '%s\n' "$out" | redact
@@ -579,7 +443,6 @@ process_vm() {
         return
     fi
 
-    # Don't reinstall/reboot a VM to chase an auth key already proven dead.
     if [[ "$AUTH_KEY_BAD" -eq 1 ]]; then
         echo "[X] Skipping enroll — auth key was already rejected earlier this run."
         echo "    Supply a valid, reusable TS_AUTHKEY and re-run."
@@ -601,8 +464,6 @@ process_vm() {
         return
     fi
 
-    # Return 2 == control server rejected the auth key: unfixable by reboot,
-    # and fatal for every remaining guest. Flag it and stop without rebooting.
     if [[ $jrc -eq 2 ]]; then
         AUTH_KEY_BAD=1
         echo "[X] Auth key rejected — the key is invalid, expired, or single-use"
@@ -614,9 +475,6 @@ process_vm() {
         return
     fi
 
-    # First join attempt failed — reboot the VM and retry once, same as
-    # the LXC path. Requires waiting for the guest agent to come back up
-    # before anything can be run inside the guest again.
     echo "[*] Join failed — rebooting VM $vmid and retrying once"
     if ! qm reboot "$vmid"; then
         echo "[X] Reboot failed for VM $vmid"
@@ -629,7 +487,7 @@ process_vm() {
         inc FAILED
         return
     fi
-    sleep 5   # give tailscaled a moment to fully start after boot
+    sleep 5
 
     jrc=0
     join_tailnet_vm "$vmid" || jrc=$?
@@ -644,10 +502,6 @@ process_vm() {
     echo
 }
 
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
-
 echo "[*] Scanning LXC containers on node '$NODE'..."
 if ! lxc_list=$(pvesh get "/nodes/$NODE/lxc" --output-format json); then
     echo "[X] Could not list containers on node '$NODE'. Is PVE_NODE right? (see the pvesh error above)"
@@ -659,11 +513,6 @@ while IFS=$'\t' read -r CT STATUS NAME; do
         inc SKIPPED
         continue
     fi
-    # `|| true` here is deliberate: a bug or unexpected failure inside
-    # process_lxc should never be allowed to kill the whole scan again
-    # (a single bad container previously aborted the entire run under set -e).
-    # </dev/null: nothing run for a guest may read the guest list this loop is
-    # reading, or the scan would silently stop after the first guest.
     process_lxc "$CT" "$NAME" </dev/null || echo "[X] Unexpected failure processing CT $CT — continuing with next container"
 done < <(jq -r '.[] | [.vmid, .status, .name] | @tsv' <<<"$lxc_list")
 
