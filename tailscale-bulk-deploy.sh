@@ -20,6 +20,12 @@
 #   export TS_AUTHKEY='tskey-auth-xxxxxxxxxxxx'
 #   ./tailscale-bulk-deploy.sh
 #
+# OPTIONS:
+#   -h, --help           Show this help and exit.
+#   -V, --version        Print "tailscale-bulk-join <version>" and exit. The
+#                        version is read from the VERSION file next to this
+#                        script ("unknown" if it is missing).
+#
 # OPTIONAL ENVIRONMENT VARIABLES:
 #   TS_EXTRA_ARGS        Extra flags appended to every `tailscale up` call,
 #                        e.g. "--ssh --accept-routes --advertise-tags=tag:prox".
@@ -41,8 +47,23 @@ usage() {
     exit "${1:-0}"
 }
 
+# Print the version from the VERSION file next to this script (symlinks
+# resolved). Prints "unknown" if the file is missing or empty.
+print_version() {
+    local self dir ver=""
+    self="$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
+    dir="$(dirname -- "$self")"
+    if [[ -r "$dir/VERSION" ]]; then
+        IFS= read -r ver < "$dir/VERSION" || true
+        ver="${ver//[[:space:]]/}"
+    fi
+    echo "tailscale-bulk-join ${ver:-unknown}"
+    exit 0
+}
+
 case "${1:-}" in
     -h|--help) usage 0 ;;
+    -V|--version) print_version ;;
 esac
 
 # ---------------------------------------------------------------------------
@@ -653,6 +674,14 @@ if ! lxc_list=$(pvesh get "/nodes/$NODE/lxc" --output-format json); then
     echo "[X] Could not list containers on node '$NODE'. Is PVE_NODE right? (see the pvesh error above)"
     exit 1
 fi
+# pvesh can exit 0 while printing something that is not a JSON array (a proxy
+# error page, an empty body, an error object). The loops below parse the list
+# inside a process substitution, where a jq failure does not trip `set -e`,
+# so the scan would silently finish with 0 handled. Refuse to continue instead.
+if ! jq -e 'type == "array"' >/dev/null 2>&1 <<<"$lxc_list"; then
+    echo "[X] Could not read the container list (unexpected pvesh output) on node '$NODE'"
+    exit 1
+fi
 while IFS=$'\t' read -r CT STATUS NAME; do
     if [[ "$STATUS" != "running" ]]; then
         echo "[SKIP] CT $CT ($NAME) not running"
@@ -671,6 +700,12 @@ echo
 echo "[*] Scanning VMs on node '$NODE'..."
 if ! vm_list=$(pvesh get "/nodes/$NODE/qemu" --output-format json); then
     echo "[X] Could not list VMs on node '$NODE'. Is PVE_NODE right? (see the pvesh error above)"
+    exit 1
+fi
+# Same guard as the container list above: a non-array answer must stop the run
+# instead of letting the VM loop run zero times and print a clean summary.
+if ! jq -e 'type == "array"' >/dev/null 2>&1 <<<"$vm_list"; then
+    echo "[X] Could not read the VM list (unexpected pvesh output) on node '$NODE'"
     exit 1
 fi
 while IFS=$'\t' read -r VMID STATUS NAME; do
