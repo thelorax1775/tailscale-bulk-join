@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# One-command health check: syntax, ShellCheck, bats. Exit 0 = healthy.
-# Needs shellcheck, bats and jq; no root, no network, no Proxmox.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 PATH="$HOME/.hermes/tools/bin:$HOME/.hermes/tools/bats-core/bin:$PATH"
